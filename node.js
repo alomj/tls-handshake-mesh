@@ -14,6 +14,7 @@ const CA_URL = `http://127.0.0.1:${topology.ca.port}`;
 const FILES = path.join(__dirname, 'files');
 const RECEIVED = path.join(__dirname, 'received');
 const TTL = 16;
+const ATTACKS = ['mitm', 'tamper', 'replay', 'rogue'];
 
 const sha256 = (buffer) => crypto.createHash('sha256').update(buffer).digest('hex');
 
@@ -28,6 +29,7 @@ class MeshNode {
         this.disabled = new Set();
         this.router = new Router(name);
         this.secure = new Secure(this);
+        this.attacks = new Set();
         this.seen = new Set();
         this.group = null;
         this.groupKeys = new Map();
@@ -205,6 +207,24 @@ class MeshNode {
             header.path = [...header.path, this.name];
             return this.secure.receive(header, body);
         }
+        if (this.attacks.has('mitm') && header.p === 'hs' && header.m === 'ClientHello') {
+            this.log(`[attack] intercepted ClientHello ${header.s}->${header.d}, answering as ${header.d} with my own certificate`);
+            return this.secure.receive(header, body, header.d);
+        }
+        if (this.attacks.has('mitm') && this.secure.sessions.get(header.sid)?.local === header.d) {
+            return this.secure.receive(header, body, header.d);
+        }
+        if (this.attacks.has('tamper') && header.p === 'rec') {
+            body = Buffer.from(body);
+            body[Math.floor(body.length / 2)] ^= 0x01;
+            this.log(`[attack] flipped one bit in record #${header.seq} ${header.s}->${header.d}`);
+        }
+        if (this.attacks.has('tamper') && header.p === 'hs' && header.m === 'ClientHello') {
+            const hello = JSON.parse(body);
+            hello.random = crypto.randomBytes(32).toString('base64');
+            body = json(hello);
+            this.log(`[attack] replaced the client random in ClientHello ${header.s}->${header.d}`);
+        }
         header.ttl -= 1;
         if (header.ttl <= 0) {
             this.log(`packet ${header.s}->${header.d} dropped, TTL expired`);
@@ -217,9 +237,22 @@ class MeshNode {
         }
         header.path = [...header.path, this.name];
         this.transmit(next, header, body);
+        if (this.attacks.has('replay') && header.p === 'rec') {
+            const copy = { ...header };
+            setTimeout(() => {
+                this.log(`[attack] replaying a captured copy of record #${copy.seq} ${copy.s}->${copy.d}`);
+                if (this.links.has(next)) {
+                    this.transmit(next, copy, body);
+                }
+            }, 1500);
+        }
     }
 
     presentedCertificate() {
+        if (this.attacks.has('rogue')) {
+            this.rogue ??= pki.selfSigned(this.name, this.keys);
+            return this.rogue;
+        }
         return this.cert;
     }
 
@@ -344,6 +377,20 @@ class MeshNode {
         }
     }
 
+    setAttack(mode, on) {
+        if (!ATTACKS.includes(mode)) {
+            throw new Error(`unknown attack ${mode}`);
+        }
+        if (on) {
+            this.attacks.add(mode);
+        } else {
+            this.attacks.delete(mode);
+        }
+        this.log(`[attack] ${mode} ${on ? 'on' : 'off'}`);
+        this.report('attack', { attacks: [...this.attacks] });
+        return [...this.attacks];
+    }
+
     state() {
         return {
             name: this.name,
@@ -351,6 +398,7 @@ class MeshNode {
             disabled: [...this.disabled],
             routes: this.router.table(),
             sessions: this.secure.list(),
+            attacks: [...this.attacks],
         };
     }
 }
@@ -371,6 +419,7 @@ const commands = {
     broadcast: ({ text }) => node.broadcast(text),
     cut: ({ peer }) => node.cut(peer),
     restore: ({ peer }) => node.restore(peer),
+    attack: ({ mode, on }) => node.setAttack(mode, on),
     state: () => node.state(),
 };
 
