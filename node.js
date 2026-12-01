@@ -3,11 +3,12 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const topology = require('./topology.json');
-const { encode, decode } = require('./lib/codec');
+const { encode, decode, json } = require('./lib/codec');
 const Link = require('./lib/link');
 const Router = require('./lib/router');
 const Secure = require('./lib/secure');
 const pki = require('./lib/pki');
+const tls = require('./lib/tls');
 
 const CA_URL = `http://127.0.0.1:${topology.ca.port}`;
 const FILES = path.join(__dirname, 'files');
@@ -27,6 +28,10 @@ class MeshNode {
         this.disabled = new Set();
         this.router = new Router(name);
         this.secure = new Secure(this);
+        this.seen = new Set();
+        this.group = null;
+        this.groupKeys = new Map();
+        this.waiting = [];
         this.nextId = 1;
         this.routeTimer = null;
     }
@@ -111,6 +116,9 @@ class MeshNode {
         if (header.t === 'u') {
             return this.route(header, body, link.peer);
         }
+        if (header.t === 'b') {
+            return this.onBroadcast(header, body, link.peer);
+        }
     }
 
     linkUp(link) {
@@ -177,7 +185,7 @@ class MeshNode {
         if (!link) {
             throw new Error(`link to ${peer} is down`);
         }
-        const kind = header.p === 'hs' ? header.m : header.p === 'rec' ? `record #${header.seq}` : 'alert';
+        const kind = header.t === 'b' ? 'broadcast' : header.p === 'hs' ? header.m : header.p === 'rec' ? `record #${header.seq}` : 'alert';
         const info = link.send(encode(header, body), { kind, from: this.name, to: peer, s: header.s, d: header.d ?? '*', path: header.path });
         this.log(`${header.s === this.name && header.path.length === 1 ? 'send' : 'forward'} ${kind} ${header.s}->${header.d ?? '*'} to ${peer}: ${info.bytes} B in ${info.frames} frames, ${info.airtime} ms on air`);
         return info;
@@ -242,6 +250,84 @@ class MeshNode {
             this.report('file', { from: peer, name: content.name, bytes: data.length, intact, route: header.path });
             return;
         }
+        if (content.type === 'group-key') {
+            this.groupKeys.set(`${peer}:${content.id}`, Buffer.from(content.key, 'base64'));
+            this.log(`group key ${content.id} for broadcasts from ${peer} received over session ${header.sid}`);
+            const waiting = this.waiting.filter((item) => item.header.s === peer && item.header.key === content.id);
+            this.waiting = this.waiting.filter((item) => !waiting.includes(item));
+            waiting.forEach((item) => this.readBroadcast(item.header, item.body));
+        }
+    }
+
+    async broadcast(text) {
+        const members = [...this.router.routes.keys()];
+        if (!this.group) {
+            this.group = { id: crypto.randomBytes(3).toString('hex'), key: crypto.randomBytes(32), members: new Set() };
+            this.log(`new group key ${this.group.id} for my broadcasts`);
+        }
+        const fresh = members.filter((peer) => !this.group.members.has(peer));
+        const results = await Promise.allSettled(fresh.map(async (peer) => {
+            await this.secure.sendRecord(peer, { type: 'group-key', id: this.group.id, key: this.group.key.toString('base64') });
+            this.group.members.add(peer);
+        }));
+        const failed = fresh.filter((peer, index) => results[index].status === 'rejected');
+        fresh.forEach((peer, index) => {
+            if (results[index].status === 'rejected') {
+                this.log(`group key not sent to ${peer}: ${results[index].reason.message}`);
+            }
+        });
+        const id = this.nextId++;
+        const header = { t: 'b', s: this.name, id, key: this.group.id, path: [this.name] };
+        const body = tls.sealGroup(this.group.key, Buffer.from(`${this.name}|${id}|${this.group.id}`), json({ text }));
+        this.seen.add(`${this.name}:${id}`);
+        const children = this.router.children(this.name);
+        this.log(`broadcast #${id} "${text}" encrypted once with group key ${this.group.id}, spanning tree children: ${children.join(', ') || 'none'}`);
+        this.forwardBroadcast(header, body);
+        return { id, members: [...this.group.members], failed };
+    }
+
+    forwardBroadcast(header, body) {
+        for (const child of this.router.children(header.s)) {
+            if (this.links.has(child)) {
+                this.transmit(child, header, body);
+            }
+        }
+    }
+
+    onBroadcast(header, body, from) {
+        const id = `${header.s}:${header.id}`;
+        if (this.seen.has(id)) {
+            this.log(`duplicate broadcast #${header.id} from ${header.s} via ${from} dropped`);
+            return;
+        }
+        this.seen.add(id);
+        header.path = [...header.path, this.name];
+        this.readBroadcast(header, body);
+        this.forwardBroadcast(header, body);
+    }
+
+    readBroadcast(header, body) {
+        const key = this.groupKeys.get(`${header.s}:${header.key}`);
+        if (!key) {
+            if (!this.waiting.some((item) => item.header === header)) {
+                this.waiting.push({ header, body });
+                setTimeout(() => {
+                    if (this.waiting.some((item) => item.header === header)) {
+                        this.waiting = this.waiting.filter((item) => item.header !== header);
+                        this.log(`broadcast #${header.id} from ${header.s} cannot be read: no group key ${header.key}, this node is not a member`);
+                        this.report('broadcast', { from: header.s, id: header.id, read: false, route: header.path });
+                    }
+                }, 8000);
+            }
+            return;
+        }
+        try {
+            const { text } = JSON.parse(tls.openGroup(key, Buffer.from(`${header.s}|${header.id}|${header.key}`), body));
+            this.log(`broadcast #${header.id} from ${header.s}: "${text}" (route ${header.path.join('-')})`);
+            this.report('broadcast', { from: header.s, id: header.id, text, read: true, route: header.path });
+        } catch(e) {
+            this.log(`broadcast #${header.id} from ${header.s} rejected: authentication tag does not match`);
+        }
     }
 
     cut(peer) {
@@ -282,6 +368,7 @@ const commands = {
         node.log(`sending file ${name} (${data.length} B, SHA-256 ${sha256(data).slice(0, 16)}...) to ${peer}`);
         return node.secure.sendRecord(peer, { type: 'file', name: path.basename(name), data: data.toString('base64'), sha256: sha256(data) });
     },
+    broadcast: ({ text }) => node.broadcast(text),
     cut: ({ peer }) => node.cut(peer),
     restore: ({ peer }) => node.restore(peer),
     state: () => node.state(),
