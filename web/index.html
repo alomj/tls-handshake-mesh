@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>TLS Mesh</title>
+    <link rel="icon" href="data:,">
+    <style>
+        :root {
+            --bg: #f4f5f7;
+            --card: #ffffff;
+            --ink: #1d2330;
+            --muted: #6b7280;
+            --line: #e3e6eb;
+            --link: #9aa3b2;
+            --accent: #2457d6;
+            --hs: #2457d6;
+            --rec: #148a4b;
+            --bc: #d9620f;
+            --bad: #d33a3a;
+            --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        header {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            padding: 14px 22px;
+            background: var(--card);
+            border-bottom: 1px solid var(--line);
+        }
+        header h1 { margin: 0; font-size: 17px; font-weight: 650; }
+        header .sub { color: var(--muted); }
+        .status { margin-left: auto; display: flex; gap: 14px; color: var(--muted); font-size: 13px; }
+        .status span::before {
+            content: "";
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            margin-right: 6px;
+            border-radius: 50%;
+            background: #c2c7d0;
+        }
+        .status span.on::before { background: var(--rec); }
+        main {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 360px;
+            gap: 16px;
+            padding: 16px 22px;
+        }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 10px;
+            padding: 14px 16px;
+        }
+        .card h2 {
+            margin: 0 0 10px;
+            font-size: 12px;
+            font-weight: 650;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            color: var(--muted);
+        }
+        .left, .right { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+        svg { display: block; width: 100%; height: auto; }
+        .edge { stroke: var(--link); stroke-width: 3; cursor: pointer; }
+        .edge.down { stroke: var(--bad); stroke-dasharray: 7 7; opacity: .7; }
+        .edge-hit { stroke: transparent; stroke-width: 18; cursor: pointer; }
+        .route { stroke: var(--accent); stroke-width: 12; stroke-linecap: round; opacity: .14; fill: none; }
+        .node circle { fill: #fff; stroke-width: 3.5; }
+        .node text.name { font-size: 20px; font-weight: 700; text-anchor: middle; dominant-baseline: central; }
+        .node text.host { font-size: 11px; fill: var(--muted); text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 5px; }
+        .node.from circle { fill: #eef3ff; }
+        .node.to circle { fill: #fff6e8; }
+        .node .badge { font-size: 10px; font-weight: 700; fill: #fff; text-anchor: middle; dominant-baseline: central; }
+        .node .badge-bg { fill: var(--bad); }
+        .packet-label { font: 600 10px var(--mono); paint-order: stroke; stroke: #fff; stroke-width: 3px; }
+        .legend { display: flex; gap: 18px; margin-top: 6px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+        .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+        label.field { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+        .row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+        select, input[type=text] {
+            font: inherit;
+            padding: 7px 9px;
+            border: 1px solid var(--line);
+            border-radius: 7px;
+            background: #fff;
+            color: var(--ink);
+            min-width: 0;
+        }
+        input[type=text] { flex: 1; }
+        button {
+            font: inherit;
+            font-weight: 600;
+            padding: 7px 12px;
+            border: 1px solid var(--accent);
+            border-radius: 7px;
+            background: var(--accent);
+            color: #fff;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        button.ghost { background: #fff; color: var(--accent); }
+        button:disabled { opacity: .5; cursor: default; }
+        .pair { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: end; margin-bottom: 12px; }
+        .pair .arrow { padding-bottom: 8px; color: var(--muted); }
+        .pair select { width: 100%; }
+        .result { min-height: 20px; font-size: 13px; color: var(--muted); }
+        .result.ok { color: var(--rec); }
+        .result.err { color: var(--bad); }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { padding: 5px 4px; text-align: center; border-bottom: 1px solid var(--line); }
+        th:first-child, td:first-child { text-align: left; }
+        th { font-weight: 600; color: var(--muted); font-size: 12px; }
+        td.mono { font-family: var(--mono); text-align: left; }
+        .revoke { padding: 2px 8px; font-size: 12px; }
+        .revoked { color: var(--bad); font-weight: 600; font-size: 12px; }
+        .messages { list-style: none; margin: 0; padding: 0; max-height: 210px; overflow: auto; }
+        .messages li { padding: 7px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 74px 1fr; gap: 10px; }
+        .messages li:last-child { border-bottom: 0; }
+        .messages .who { font-weight: 650; }
+        .messages .kind { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+        .messages .path { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+        .messages .bad { color: var(--bad); }
+        .filters { display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+        .filters button { padding: 3px 10px; font-size: 12px; background: #fff; color: var(--ink); border-color: var(--line); }
+        .filters button.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+        .log {
+            height: 300px;
+            overflow: auto;
+            font: 12px/1.55 var(--mono);
+            background: #fbfbfc;
+            border: 1px solid var(--line);
+            border-radius: 7px;
+            padding: 8px 10px;
+        }
+        .log div { white-space: pre-wrap; word-break: break-word; }
+        .log .time { color: #a0a6b1; }
+        .log .tag { font-weight: 700; }
+        .log .note { font-weight: 700; margin-top: 6px; }
+        .log .attack { color: var(--bad); }
+    </style>
+</head>
+<body>
+<header>
+    <h1>TLS handshake mesh</h1>
+    <span class="sub">RGR · CA, 7 radio nodes, link-state routing</span>
+    <div class="status">
+        <span id="st-ca">CA</span>
+        <span id="st-nodes">nodes 0/7</span>
+        <span id="st-routes">routes</span>
+    </div>
+</header>
+<main>
+    <div class="left">
+        <section class="card">
+            <h2>Topology</h2>
+            <svg id="map" viewBox="0 0 820 360"></svg>
+            <div class="legend">
+                <span><i style="background: var(--hs)"></i>handshake</span>
+                <span><i style="background: var(--rec)"></i>encrypted record</span>
+                <span><i style="background: var(--bc)"></i>broadcast</span>
+                <span><i style="background: var(--bad)"></i>alert</span>
+                <span>click a link to switch it off or on</span>
+            </div>
+        </section>
+        <section class="card">
+            <h2>Delivered</h2>
+            <ul class="messages" id="messages"></ul>
+        </section>
+        <section class="card">
+            <h2>Event log</h2>
+            <div class="filters" id="filters"></div>
+            <div class="log" id="log"></div>
+        </section>
+    </div>
+    <div class="right">
+        <section class="card">
+            <h2>Secure channel</h2>
+            <div class="pair">
+                <div><label class="field" for="from">client</label><select id="from"></select></div>
+                <span class="arrow">→</span>
+                <div><label class="field" for="to">server</label><select id="to"></select></div>
+            </div>
+            <div class="row"><button id="do-handshake">Handshake</button><button class="ghost" id="do-file">Send file</button><select id="file"></select></div>
+            <div class="row"><input type="text" id="text" value="Привіт! Як чути?"><button id="do-chat">Send</button></div>
+            <div class="row"><input type="text" id="btext" value="Всім вузлам: перевірка зв'язку"><button id="do-broadcast">Broadcast</button></div>
+            <div class="result" id="result"></div>
+        </section>
+        <section class="card">
+            <h2>Route and sessions of <span id="route-of">A</span></h2>
+            <table id="routes"></table>
+        </section>
+        <section class="card">
+            <h2>Attacks</h2>
+            <table id="attacks"></table>
+        </section>
+    </div>
+</main>
+<script>
+    const COLORS = { CA: '#5b6270', A: '#d33a3a', B: '#148a4b', C: '#b7791f', D: '#2457d6', E: '#9b3dc8', F: '#0f8a9d', G: '#d6337f' };
+    const ATTACKS = [['mitm', 'MITM'], ['tamper', 'Tamper'], ['replay', 'Replay'], ['rogue', 'Rogue cert']];
+    const NS = 'http://www.w3.org/2000/svg';
+    const $ = (id) => document.getElementById(id);
+
+    const state = {
+        topology: null,
+        links: {},
+        routes: {},
+        attacks: {},
+        sessions: {},
+        ready: new Set(),
+        revoked: new Set(),
+        filter: 'all',
+        synced: false,
+    };
+
+    const el = (tag, attrs = {}, parent) => {
+        const node = document.createElementNS(NS, tag);
+        Object.entries(attrs).forEach(([key, value]) => node.setAttribute(key, value));
+        parent?.appendChild(node);
+        return node;
+    };
+
+    const linkKey = (a, b) => [a, b].sort().join('-');
+    const linkUp = (key) => {
+        const value = state.links[key];
+        return Boolean(value) && Object.values(value).length === 2 && Object.values(value).every(Boolean);
+    };
+
+    const names = () => Object.keys(state.topology.nodes);
+    const pos = (name) => state.topology.nodes[name];
+
+    const drawMap = () => {
+        const svg = $('map');
+        svg.innerHTML = '';
+        el('g', { id: 'route-layer' }, svg);
+        const edges = el('g', {}, svg);
+        for (const [a, b] of state.topology.links) {
+            const key = linkKey(a, b);
+            const attrs = { x1: pos(a).x, y1: pos(a).y, x2: pos(b).x, y2: pos(b).y };
+            el('line', { ...attrs, class: 'edge', id: `edge-${key}` }, edges);
+            const hit = el('line', { ...attrs, class: 'edge-hit' }, edges);
+            el('title', {}, hit).textContent = `${a}-${b}`;
+            hit.addEventListener('click', () => toggleLink(a, b));
+        }
+        el('g', { id: 'packets' }, svg);
+        const nodes = el('g', {}, svg);
+        for (const name of names()) {
+            const { x, y } = pos(name);
+            const group = el('g', { class: 'node', id: `node-${name}` }, nodes);
+            el('circle', { cx: x, cy: y, r: 27, stroke: COLORS[name] }, group);
+            el('text', { x, y, class: 'name', fill: COLORS[name] }, group).textContent = name;
+            el('text', { x, y: y + 45, class: 'host' }, group).textContent = `node-${name.toLowerCase()}.mesh`;
+            el('g', { class: 'badges' }, group);
+            group.style.cursor = 'pointer';
+            group.addEventListener('click', (event) => {
+                $(event.shiftKey ? 'to' : 'from').value = name;
+                refresh();
+            });
+        }
+    };
+
+    const drawLinks = () => {
+        for (const [a, b] of state.topology.links) {
+            $(`edge-${linkKey(a, b)}`)?.classList.toggle('down', state.synced && !linkUp(linkKey(a, b)));
+        }
+    };
+
+    const drawRoute = () => {
+        const layer = $('route-layer');
+        layer.innerHTML = '';
+        const route = state.routes[$('from').value]?.[$('to').value];
+        if (!route) {
+            return;
+        }
+        el('polyline', { class: 'route', points: route.map((name) => `${pos(name).x},${pos(name).y}`).join(' ') }, layer);
+    };
+
+    const drawNodes = () => {
+        for (const name of names()) {
+            const group = $(`node-${name}`);
+            group.classList.toggle('from', $('from').value === name);
+            group.classList.toggle('to', $('to').value === name);
+            group.querySelector('circle').style.opacity = state.ready.has(name) ? 1 : .35;
+            const badges = group.querySelector('.badges');
+            badges.innerHTML = '';
+            const labels = [...(state.attacks[name] ?? []).map((mode) => ATTACKS.find(([key]) => key === mode)[1])];
+            if (state.revoked.has(name)) {
+                labels.push('revoked');
+            }
+            labels.forEach((label, index) => {
+                const { x, y } = pos(name);
+                const width = label.length * 6.4 + 12;
+                const top = y - 50 - index * 19;
+                el('rect', { x: x - width / 2, y: top - 8, width, height: 16, rx: 8, class: 'badge-bg' }, badges);
+                el('text', { x, y: top, class: 'badge' }, badges).textContent = label;
+            });
+        }
+    };
+
+    const drawTables = () => {
+        const from = $('from').value;
+        $('route-of').textContent = from;
+        const routes = state.routes[from] ?? {};
+        const sessions = state.sessions[from] ?? {};
+        $('routes').innerHTML = '<tr><th>to</th><th style="text-align:left">route</th><th>session</th></tr>' + names()
+            .filter((name) => name !== from)
+            .map((name) => `<tr><td>${name}</td><td class="mono">${routes[name]?.join(' → ') ?? '—'}</td><td>${sessions[name] ? `<span style="color:var(--rec)">● ${sessions[name]}</span>` : ''}</td></tr>`)
+            .join('');
+        $('attacks').innerHTML = `<tr><th>node</th>${ATTACKS.map(([, label]) => `<th>${label}</th>`).join('')}<th>certificate</th></tr>` + names()
+            .map((name) => `<tr><td><b style="color:${COLORS[name]}">${name}</b></td>${ATTACKS.map(([mode]) => `<td><input type="checkbox" data-node="${name}" data-mode="${mode}" ${(state.attacks[name] ?? []).includes(mode) ? 'checked' : ''}></td>`).join('')}<td>${state.revoked.has(name) ? '<span class="revoked">revoked</span>' : `<button class="ghost revoke" data-revoke="${name}">revoke</button>`}</td></tr>`)
+            .join('');
+    };
+
+    const refresh = () => {
+        drawLinks();
+        drawRoute();
+        drawNodes();
+        drawTables();
+        const converged = names().every((name) => Object.keys(state.routes[name] ?? {}).length === names().length - 1);
+        $('st-nodes').textContent = `nodes ${state.ready.size}/${names().length}`;
+        $('st-nodes').classList.toggle('on', state.ready.size === names().length);
+        $('st-routes').textContent = converged ? 'routes converged' : 'routing...';
+        $('st-routes').classList.toggle('on', converged);
+    };
+
+    const packetColor = (kind) => {
+        if (kind === 'broadcast') return 'var(--bc)';
+        if (kind === 'alert') return 'var(--bad)';
+        if (kind.startsWith('record')) return 'var(--rec)';
+        if (kind === 'lsa') return '#b4bac5';
+        return 'var(--hs)';
+    };
+
+    const animate = ({ from, to, kind, airtime, frames }) => {
+        if (!kind || !pos(from) || !pos(to) || document.hidden) {
+            return;
+        }
+        const layer = $('packets');
+        const small = kind === 'lsa';
+        const dot = el('circle', { r: small ? 3.5 : 7, fill: packetColor(kind) }, layer);
+        const label = small ? null : el('text', { class: 'packet-label', fill: packetColor(kind) }, layer);
+        if (label) {
+            label.textContent = `${kind} · ${frames} fr`;
+        }
+        const start = performance.now();
+        const duration = Math.max(airtime, 250);
+        const step = (now) => {
+            const t = Math.min(1, (now - start) / duration);
+            const x = pos(from).x + (pos(to).x - pos(from).x) * t;
+            const y = pos(from).y + (pos(to).y - pos(from).y) * t;
+            dot.setAttribute('cx', x);
+            dot.setAttribute('cy', y);
+            if (label) {
+                label.setAttribute('x', x + 10);
+                label.setAttribute('y', y - 10);
+            }
+            if (t < 1) {
+                requestAnimationFrame(step);
+            } else {
+                dot.remove();
+                label?.remove();
+            }
+        };
+        requestAnimationFrame(step);
+    };
+
+    const clock = (at) => new Date(at).toTimeString().slice(0, 8);
+
+    const addLog = (entry) => {
+        const line = document.createElement('div');
+        line.dataset.node = entry.node ?? 'note';
+        if (entry.type === 'note') {
+            line.className = 'note';
+            line.textContent = entry.text;
+        } else {
+            line.innerHTML = `<span class="time">${clock(entry.at)}</span> <span class="tag" style="color:${COLORS[entry.node]}">[${entry.node}]</span> `;
+            const text = document.createElement('span');
+            text.textContent = entry.text;
+            if (entry.text.startsWith('[attack]') || /aborted|rejected|refused|cannot be read/.test(entry.text)) {
+                text.className = 'attack';
+            }
+            line.appendChild(text);
+        }
+        line.hidden = state.filter !== 'all' && line.dataset.node !== state.filter && line.dataset.node !== 'note';
+        const log = $('log');
+        const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+        log.appendChild(line);
+        while (log.children.length > 2000) {
+            log.firstChild.remove();
+        }
+        if (stick) {
+            log.scrollTop = log.scrollHeight;
+        }
+    };
+
+    const addMessage = (to, kind, from, text, route, bad) => {
+        const item = document.createElement('li');
+        item.innerHTML = `<div><div class="who" style="color:${COLORS[to]}">${to} ← ${from}</div><div class="kind">${kind}</div></div><div><div class="${bad ? 'bad' : ''}"></div><div class="path">${route ? route.join(' → ') : ''}</div></div>`;
+        item.querySelector('div:last-child > div').textContent = text;
+        $('messages').prepend(item);
+    };
+
+    const onEntry = (entry) => {
+        if (entry.type === 'log' || entry.type === 'note') {
+            addLog(entry);
+            return;
+        }
+        const { node, kind, data } = entry;
+        if (kind === 'hop') {
+            animate(data);
+            return;
+        }
+        if (kind === 'ready') state.ready.add(node);
+        if (kind === 'link') state.links[linkKey(node, data.peer)] = { ...state.links[linkKey(node, data.peer)], [node]: data.up };
+        if (kind === 'routes') state.routes[node] = data.table;
+        if (kind === 'attack') state.attacks[node] = data.attacks;
+        if (kind === 'session') {
+            state.sessions[node] = state.sessions[node] ?? {};
+            if (data.state === 'established') state.sessions[node][data.peer] = data.sid;
+            else if (state.sessions[node][data.peer] === data.sid) delete state.sessions[node][data.peer];
+        }
+        if (kind === 'chat') addMessage(node, 'message', data.from, data.text, data.route);
+        if (kind === 'file') addMessage(node, 'file', data.from, `${data.name}, ${data.bytes} B, SHA-256 ${data.intact ? 'matches' : 'differs'}`, data.route, !data.intact);
+        if (kind === 'broadcast') addMessage(node, 'broadcast', data.from, data.read ? data.text : 'cannot read: no group key', data.route, !data.read);
+        if (kind === 'rejected') addMessage(node, 'rejected', data.peer, data.reason === 'replay' ? `record #${data.seq}: replay` : `record #${data.seq}: GCM tag mismatch`, null, true);
+        refresh();
+    };
+
+    const api = async (url, body) => {
+        const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+        const data = await response.json();
+        if (!data.ok) {
+            throw new Error(data.error);
+        }
+        return data.result;
+    };
+
+    const run = async (button, label, action) => {
+        const result = $('result');
+        if (button) {
+            button.disabled = true;
+        }
+        result.className = 'result';
+        result.textContent = `${label}...`;
+        const started = performance.now();
+        try {
+            const value = await action();
+            result.className = 'result ok';
+            result.textContent = `${label}: done in ${((performance.now() - started) / 1000).toFixed(1)} s${value ? `, ${value}` : ''}`;
+        } catch(e) {
+            result.className = 'result err';
+            result.textContent = `${label}: ${e.message}`;
+        } finally {
+            if (button) {
+                button.disabled = false;
+            }
+        }
+    };
+
+    const toggleLink = (a, b) => {
+        const up = !linkUp(linkKey(a, b));
+        run(null, `link ${a}-${b} ${up ? 'on' : 'off'}`, () => api('/api/link', { a, b, up }));
+    };
+
+    const wire = () => {
+        const from = () => $('from').value;
+        const to = () => $('to').value;
+        $('do-handshake').onclick = (event) => run(event.target, `handshake ${from()} → ${to()}`, async () => {
+            const result = await api('/api/command', { node: from(), cmd: 'handshake', args: { peer: to() } });
+            return `session ${result.sid}`;
+        });
+        $('do-chat').onclick = (event) => run(event.target, `message ${from()} → ${to()}`, async () => {
+            const result = await api('/api/command', { node: from(), cmd: 'chat', args: { peer: to(), text: $('text').value } });
+            return `record #${result.seq}, ${result.ciphertext} B ciphertext`;
+        });
+        $('do-file').onclick = (event) => run(event.target, `file ${from()} → ${to()}`, async () => {
+            const result = await api('/api/command', { node: from(), cmd: 'file', args: { peer: to(), name: $('file').value } });
+            return `record #${result.seq}, ${result.ciphertext} B ciphertext`;
+        });
+        $('do-broadcast').onclick = (event) => run(event.target, `broadcast from ${from()}`, async () => {
+            const result = await api('/api/command', { node: from(), cmd: 'broadcast', args: { text: $('btext').value } });
+            return `members ${result.members.join(', ') || 'none'}${result.failed.length ? `, no key for ${result.failed.join(', ')}` : ''}`;
+        });
+        $('from').onchange = refresh;
+        $('to').onchange = refresh;
+        $('attacks').addEventListener('change', (event) => {
+            const { node, mode } = event.target.dataset;
+            if (node) {
+                api('/api/command', { node, cmd: 'attack', args: { mode, on: event.target.checked } }).catch((e) => alertResult(e));
+            }
+        });
+        $('attacks').addEventListener('click', (event) => {
+            const name = event.target.dataset.revoke;
+            if (name) {
+                run(event.target, `revoke ${name}`, async () => {
+                    await api('/api/revoke', { name });
+                    state.revoked.add(name);
+                    refresh();
+                });
+            }
+        });
+    };
+
+    const alertResult = (error) => {
+        $('result').className = 'result err';
+        $('result').textContent = error.message;
+    };
+
+    const buildFilters = () => {
+        const filters = $('filters');
+        for (const name of ['all', 'CA', ...names()]) {
+            const button = document.createElement('button');
+            button.textContent = name;
+            button.className = name === 'all' ? 'active' : '';
+            button.onclick = () => {
+                state.filter = name;
+                filters.querySelectorAll('button').forEach((item) => item.classList.toggle('active', item === button));
+                $('log').querySelectorAll('div').forEach((line) => {
+                    line.hidden = name !== 'all' && line.dataset.node !== name && line.dataset.node !== 'note';
+                });
+                $('log').scrollTop = $('log').scrollHeight;
+            };
+            filters.appendChild(button);
+        }
+    };
+
+    const init = async () => {
+        const { topology, files, certificates } = await (await fetch('/api/topology')).json();
+        state.topology = topology;
+        for (const select of [$('from'), $('to')]) {
+            select.innerHTML = names().map((name) => `<option>${name}</option>`).join('');
+        }
+        $('to').value = names().at(-1);
+        $('file').innerHTML = files.map((file) => `<option>${file}</option>`).join('');
+        const latest = {};
+        Object.values(certificates).forEach((record) => {
+            if (!latest[record.name] || record.issuedAt > latest[record.name].issuedAt) {
+                latest[record.name] = record;
+            }
+        });
+        Object.values(latest).filter((record) => record.revokedAt).forEach((record) => state.revoked.add(record.name));
+        $('st-ca').classList.toggle('on', Object.keys(certificates).length > 0);
+        drawMap();
+        buildFilters();
+        wire();
+        refresh();
+        const events = new EventSource('/api/events');
+        events.onmessage = (message) => onEntry(JSON.parse(message.data));
+        events.addEventListener('synced', () => {
+            state.synced = true;
+            refresh();
+        });
+        events.onerror = () => $('st-ca').classList.remove('on');
+        events.onopen = () => $('st-ca').classList.add('on');
+    };
+
+    init();
+</script>
+</body>
+</html>
