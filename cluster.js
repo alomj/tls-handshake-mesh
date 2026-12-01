@@ -105,6 +105,23 @@ class Cluster extends EventEmitter {
         this.emit('entry', entry);
     }
 
+    expect(predicate, timeout = 60000) {
+        return new Promise((resolve, reject) => {
+            const listener = (entry) => {
+                if (predicate(entry)) {
+                    clearTimeout(timer);
+                    this.off('entry', listener);
+                    resolve(entry);
+                }
+            };
+            const timer = setTimeout(() => {
+                this.off('entry', listener);
+                reject(new Error('expected event did not arrive'));
+            }, timeout);
+            this.on('entry', listener);
+        });
+    }
+
     command(node, cmd, args = {}) {
         const child = this.children.get(node);
         if (!child) {

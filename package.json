@@ -2,7 +2,8 @@
   "name": "rgr-tls-mesh",
   "private": true,
   "scripts": {
-    "start": "node start.js"
+    "start": "node start.js",
+    "demo": "node demo.js"
   },
   "dependencies": {
     "express": "^5.3.0",
